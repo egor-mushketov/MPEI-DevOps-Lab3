@@ -12,6 +12,8 @@ const DATASET_LABELS = {
 };
 
 const MAX_RADIUS = 10000;
+const MAP_PAGE_SIZE = 100;
+const MAX_MAP_PAGES = 10; // максимум 1000 событий на карте
 
 const state = {
   controlPoint: { latitude: 55.760236, longitude: 37.618498, radius_m: 3000 },
@@ -20,6 +22,9 @@ const state = {
   page: 1,
   pageSize: 6,
   total: 0,
+  venueMarkers: {},
+  listController: null,
+  mapController: null,
 };
 
 // Элементы DOM
@@ -45,6 +50,8 @@ const prevBtn = document.getElementById('prev-page');
 const nextBtn = document.getElementById('next-page');
 const errorBox = document.getElementById('error-box');
 const metaInfo = document.getElementById('meta-info');
+const resultsSection = document.getElementById('results-section');
+const mapStats = document.getElementById('map-stats');
 
 // Инициализация карты Leaflet
 const map = L.map('map').setView([state.controlPoint.latitude, state.controlPoint.longitude], 12);
@@ -53,23 +60,26 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
 
-// Маркер исходной точки и круг радиуса N метров
 const originIcon = L.divIcon({
   className: 'custom-origin-icon',
-  html: '<div style="width:16px;height:16px;background:#dc2626;border:3px solid #fff;border-radius:50%;box-shadow:0 0 6px rgba(0,0,0,0.5);"></div>',
-  iconSize: [16, 16],
-  iconAnchor: [8, 8]
+  html: '<div class="origin-target"></div>',
+  iconSize: [34, 34],
+  iconAnchor: [17, 17]
 });
-const venueIcon = L.divIcon({
-  className: 'custom-venue-icon',
-  html: '<div style="width:14px;height:14px;background:#2563eb;border:2.5px solid #fff;border-radius:50%;box-shadow:0 0 6px rgba(0,0,0,0.4);"></div>',
-  iconSize: [14, 14],
-  iconAnchor: [7, 7]
-});
+function createVenueIcon(count) {
+  return L.divIcon({
+    className: 'custom-venue-icon',
+    html: `<div class="venue-marker-badge">${count}</div>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12]
+  });
+}
 
 let originMarker = L.marker([state.controlPoint.latitude, state.controlPoint.longitude], {
-  icon: originIcon
-}).addTo(map).bindPopup('Исходная точка поиска');
+  icon: originIcon,
+  interactive: false,
+  zIndexOffset: 100
+}).addTo(map);
 
 let radiusCircle = L.circle([state.controlPoint.latitude, state.controlPoint.longitude], {
   radius: state.controlPoint.radius_m,
@@ -81,11 +91,35 @@ let radiusCircle = L.circle([state.controlPoint.latitude, state.controlPoint.lon
 
 const eventMarkersLayer = L.layerGroup().addTo(map);
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function clampRadius(val) {
   const num = parseInt(val, 10);
   if (!Number.isFinite(num) || num < 1) return 1;
   if (num > MAX_RADIUS) return MAX_RADIUS;
   return num;
+}
+
+function formatDistance(meters) {
+  if (meters === null || meters === undefined) return '—';
+  return `${Math.round(meters).toLocaleString('ru-RU')} м`;
+}
+
+function formatDate(isoString) {
+  return new Date(isoString).toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 function updateMapGeometry() {
@@ -100,41 +134,248 @@ function updateMapGeometry() {
   }
 }
 
-map.on('click', (e) => {
-  latInput.value = e.latlng.lat.toFixed(6);
-  lonInput.value = e.latlng.lng.toFixed(6);
-  state.page = 1;
-  updateMapGeometry();
-  fetchNearbyEvents();
-});
+function clearResultsOnError(message) {
+  errorBox.textContent = message;
+  errorBox.classList.remove('hidden');
+  eventsList.innerHTML = '';
+  eventMarkersLayer.clearLayers();
+  state.venueMarkers = {};
+  state.total = 0;
+  totalCount.textContent = '0';
+  pageInfo.textContent = 'Стр. 1 из 1';
+  prevBtn.disabled = true;
+  nextBtn.disabled = true;
+  if (mapStats) mapStats.textContent = '';
+}
 
-radiusSlider.addEventListener('input', () => {
-  radiusInput.value = radiusSlider.value;
-  updateMapGeometry();
-});
+function buildBaseParams() {
+  errorBox.classList.add('hidden');
 
-radiusSlider.addEventListener('change', () => {
-  state.page = 1;
-  fetchNearbyEvents();
-});
-
-radiusInput.addEventListener('input', () => {
-  const val = parseInt(radiusInput.value, 10);
-  if (Number.isFinite(val)) {
-    radiusSlider.value = String(Math.min(MAX_RADIUS, Math.max(1, val)));
-    updateMapGeometry();
+  const lat = parseFloat(latInput.value);
+  const lon = parseFloat(lonInput.value);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+    clearResultsOnError('Ошибка координат: широта должна быть от -90 до 90, долгота от -180 до 180.');
+    return null;
   }
-});
 
-radiusInput.addEventListener('change', () => {
-  const clamped = clampRadius(radiusInput.value);
-  radiusInput.value = String(clamped);
-  radiusSlider.value = String(clamped);
+  const minPrice = priceMinInput.value !== '' ? Number(priceMinInput.value) : null;
+  const maxPrice = priceMaxInput.value !== '' ? Number(priceMaxInput.value) : null;
+  if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+    clearResultsOnError('Ошибка фильтрации: минимальная цена не может превышать максимальную.');
+    return null;
+  }
+
+  const rad = clampRadius(radiusInput.value);
+  radiusInput.value = String(rad);
+  radiusSlider.value = String(rad);
   updateMapGeometry();
-});
 
-latInput.addEventListener('change', updateMapGeometry);
-lonInput.addEventListener('change', updateMapGeometry);
+  const params = new URLSearchParams();
+  params.set('latitude', String(lat));
+  params.set('longitude', String(lon));
+  params.set('radius_m', String(rad));
+
+  if (genreSelect.value) params.set('genre_code', genreSelect.value);
+  if (districtSelect.value) params.set('district_code', districtSelect.value);
+  if (statusSelect.value) params.set('status', statusSelect.value);
+  if (ageSelect.value !== '') params.set('age_max', ageSelect.value);
+  if (ticketsInput.value !== '') params.set('tickets_min', ticketsInput.value);
+  if (priceMinInput.value !== '') params.set('price_min', priceMinInput.value);
+  if (priceMaxInput.value !== '') params.set('price_max', priceMaxInput.value);
+  if (qInput.value.trim() !== '') params.set('q', qInput.value.trim());
+
+  return params;
+}
+
+// Загрузка текущей страницы списка (серверная пагинация)
+async function fetchListPage(baseParams = null) {
+  const params = baseParams ? new URLSearchParams(baseParams) : buildBaseParams();
+  if (!params) return;
+
+  if (state.listController) state.listController.abort();
+  const controller = new AbortController();
+  state.listController = controller;
+
+  params.set('include', 'artist');
+  params.set('page', String(state.page));
+  params.set('page_size', String(state.pageSize));
+
+  try {
+    const response = await fetch(`/api/v1/events/nearby?${params.toString()}`, {
+      signal: controller.signal
+    });
+    const payload = await response.json();
+
+    if (!response.ok) {
+      const msg = payload?.error?.message || 'Некорректные параметры запроса';
+      throw new Error(msg);
+    }
+
+    renderList(payload.data, payload.meta);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    clearResultsOnError(`Не удалось выполнить поиск: ${err.message}`);
+  }
+}
+
+// Загрузка ВСЕХ событий в радиусе для карты (независимо от пагинации списка)
+async function fetchAllMapEvents(baseParams = null) {
+  const params = baseParams ? new URLSearchParams(baseParams) : buildBaseParams();
+  if (!params) return;
+
+  if (state.mapController) state.mapController.abort();
+  const controller = new AbortController();
+  state.mapController = controller;
+
+  const pageParams = (pageNum) => {
+    const p = new URLSearchParams(params);
+    p.set('page', String(pageNum));
+    p.set('page_size', String(MAP_PAGE_SIZE));
+    return p.toString();
+  };
+
+  try {
+    const firstRes = await fetch(`/api/v1/events/nearby?${pageParams(1)}`, {
+      signal: controller.signal
+    });
+    const firstPayload = await firstRes.json();
+    if (!firstRes.ok) return;
+
+    const total = firstPayload.meta.total;
+    let allEvents = [...firstPayload.data];
+
+    if (total > MAP_PAGE_SIZE) {
+      const totalPages = Math.min(Math.ceil(total / MAP_PAGE_SIZE), MAX_MAP_PAGES);
+      const restPromises = [];
+      for (let p = 2; p <= totalPages; p += 1) {
+        restPromises.push(
+          fetch(`/api/v1/events/nearby?${pageParams(p)}`, { signal: controller.signal })
+            .then((r) => (r.ok ? r.json() : { data: [] }))
+        );
+      }
+      const restPayloads = await Promise.all(restPromises);
+      restPayloads.forEach((pl) => {
+        if (Array.isArray(pl.data)) allEvents = allEvents.concat(pl.data);
+      });
+    }
+
+    renderMapMarkers(allEvents, total);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+  }
+}
+
+// Полный поиск: обновляем и список (с 1-й страницы), и все точки на карте
+async function runSearch() {
+  state.page = 1;
+  const baseParams = buildBaseParams();
+  if (!baseParams) return;
+  await Promise.all([fetchListPage(baseParams), fetchAllMapEvents(baseParams)]);
+}
+
+function renderList(events, meta) {
+  state.total = meta.total;
+  totalCount.textContent = meta.total;
+  const maxPage = Math.max(1, Math.ceil(meta.total / meta.page_size));
+  pageInfo.textContent = `Стр. ${meta.page} из ${maxPage}`;
+  prevBtn.disabled = meta.page <= 1;
+  nextBtn.disabled = meta.page >= maxPage;
+
+  eventsList.innerHTML = '';
+
+  if (!events.length) {
+    eventsList.innerHTML = '<div class="panel">В заданном радиусе событий не найдено. Попробуйте увеличить радиус поиска или изменить фильтры.</div>';
+    return;
+  }
+
+  events.forEach((ev) => {
+    const genreName = state.genresMap[ev.genre_code] || ev.genre_code;
+    const statusLabel = STATUS_LABELS[ev.status] || ev.status;
+    const startDate = formatDate(ev.starts_at);
+    const venueName = ev.venue ? ev.venue.name : 'Площадка не указана';
+    const venueAddr = ev.venue ? ev.venue.formatted_address : '';
+    const artistName = ev.artist ? ev.artist.name : '';
+
+    const card = document.createElement('article');
+    card.className = 'event-card';
+    card.innerHTML = `
+      <div class="event-card__top">
+        <h3 class="event-card__title">${escapeHtml(ev.title)}</h3>
+        <span class="distance-badge">${formatDistance(ev.distance_m)}</span>
+      </div>
+      <div class="event-card__meta">
+        <span>🎭 ${escapeHtml(genreName)}</span>
+        <span>🔞 ${ev.age_rating}+</span>
+        <span>📅 ${escapeHtml(startDate)}</span>
+        ${artistName ? `<span>🎤 ${escapeHtml(artistName)}</span>` : ''}
+      </div>
+      <div class="event-card__venue">
+        📍 <strong>${escapeHtml(venueName)}</strong> — ${escapeHtml(venueAddr)}
+      </div>
+      <div class="event-card__footer">
+        <span>Доступно билетов: <b>${ev.available_tickets}</b> из ${ev.ticket_quota} · ${escapeHtml(statusLabel)}</span>
+        <span class="price-tag">${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub.toLocaleString('ru-RU')} ₽`}</span>
+      </div>
+    `;
+
+    if (ev.venue && ev.venue.latitude !== null && ev.venue.longitude !== null) {
+      card.addEventListener('click', () => {
+        map.panTo([ev.venue.latitude, ev.venue.longitude]);
+        const vm = state.venueMarkers[ev.venue.id];
+        if (vm && vm.marker) {
+          vm.marker.openPopup();
+        }
+      });
+    }
+
+    eventsList.appendChild(card);
+  });
+}
+
+function renderMapMarkers(allEvents, total) {
+  eventMarkersLayer.clearLayers();
+  state.venueMarkers = {};
+
+  allEvents.forEach((ev) => {
+    if (!ev.venue || ev.venue.latitude === null || ev.venue.longitude === null) return;
+    const vKey = ev.venue.id;
+    if (!state.venueMarkers[vKey]) {
+      state.venueMarkers[vKey] = {
+        lat: ev.venue.latitude,
+        lon: ev.venue.longitude,
+        venueName: ev.venue.name,
+        venueAddr: ev.venue.formatted_address,
+        distance: formatDistance(ev.distance_m),
+        items: []
+      };
+    }
+    const priceText = ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub.toLocaleString('ru-RU')} ₽`;
+    state.venueMarkers[vKey].items.push(
+      `• <b>${escapeHtml(ev.title)}</b> (${escapeHtml(formatDate(ev.starts_at))}) — ${priceText}`
+    );
+  });
+
+  const venuesList = Object.values(state.venueMarkers);
+  venuesList.forEach((vm) => {
+    const marker = L.marker([vm.lat, vm.lon], { icon: createVenueIcon(vm.items.length), zIndexOffset: 500 })
+      .bindPopup(`
+        <b>📍 ${escapeHtml(vm.venueName)}</b><br>
+        <span style="color:#64748b;font-size:12px;">${escapeHtml(vm.venueAddr)} · Удалённость: <b>${vm.distance}</b> · Событий: <b>${vm.items.length}</b></span>
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:6px 0;">
+        <div class="venue-popup-list">${vm.items.join('<br>')}</div>
+      `);
+    vm.marker = marker;
+    eventMarkersLayer.addLayer(marker);
+  });
+
+  if (mapStats) {
+    if (allEvents.length < total) {
+      mapStats.textContent = `Площадок на карте: ${venuesList.length} · Показано ${allEvents.length} из ${total}`;
+    } else {
+      mapStats.textContent = `Площадок на карте: ${venuesList.length} · Событий: ${allEvents.length}`;
+    }
+  }
+}
 
 // Загрузка метаданных и справочников
 async function initCatalogs() {
@@ -148,10 +389,20 @@ async function initCatalogs() {
     if (metaRes.ok) {
       const meta = await metaRes.json();
       if (meta.control_point) {
-        state.controlPoint = meta.control_point;
+        state.controlPoint = {
+          latitude: meta.control_point.latitude,
+          longitude: meta.control_point.longitude,
+          radius_m: clampRadius(meta.control_point.radius_m || 3000)
+        };
+        latInput.value = String(state.controlPoint.latitude);
+        lonInput.value = String(state.controlPoint.longitude);
+        radiusInput.value = String(state.controlPoint.radius_m);
+        radiusSlider.value = String(state.controlPoint.radius_m);
+        updateMapGeometry();
+        map.setView([state.controlPoint.latitude, state.controlPoint.longitude], 12);
       }
-      const datasetLabel = DATASET_LABELS[meta.dataset?.dataset_kind] || 'Демо-набор';
-	  metaInfo.textContent = `База: ${datasetLabel} · API v${meta.backend_version}`;
+      const datasetLabel = DATASET_LABELS[meta.dataset?.dataset_kind] || meta.dataset?.dataset_kind || 'Демо-набор';
+      metaInfo.textContent = `База: ${datasetLabel} · API v${meta.backend_version}`;
     }
 
     if (genresRes.ok) {
@@ -176,152 +427,54 @@ async function initCatalogs() {
       });
     }
   } catch (err) {
-    metaInfo.textContent = 'Ошибка загрузки метаданных API';
+    metaInfo.textContent = 'Ошибка связи с API';
   }
 }
 
-// Формирование параметров и вызов GET /api/v1/events/nearby
-async function fetchNearbyEvents() {
-  errorBox.classList.add('hidden');
-  const rad = clampRadius(radiusInput.value);
-  radiusInput.value = String(rad);
-  radiusSlider.value = String(rad);
+// Обработчики карты и формы
+map.on('click', (e) => {
+  latInput.value = e.latlng.lat.toFixed(6);
+  lonInput.value = e.latlng.lng.toFixed(6);
+  runSearch();
+});
+
+radiusSlider.addEventListener('input', () => {
+  radiusInput.value = radiusSlider.value;
   updateMapGeometry();
+});
 
-  const params = new URLSearchParams();
-  params.set('latitude', latInput.value);
-  params.set('longitude', lonInput.value);
-  params.set('radius_m', radiusInput.value);
-  params.set('include', 'artist');
-  params.set('page', String(state.page));
-  params.set('page_size', String(state.pageSize));
+radiusSlider.addEventListener('change', () => {
+  runSearch();
+});
 
-  if (genreSelect.value) params.set('genre_code', genreSelect.value);
-  if (districtSelect.value) params.set('district_code', districtSelect.value);
-  if (statusSelect.value) params.set('status', statusSelect.value);
-  if (ageSelect.value !== '') params.set('age_max', ageSelect.value);
-  if (ticketsInput.value !== '') params.set('tickets_min', ticketsInput.value);
-  if (priceMinInput.value !== '') params.set('price_min', priceMinInput.value);
-  if (priceMaxInput.value !== '') params.set('price_max', priceMaxInput.value);
-  if (qInput.value.trim() !== '') params.set('q', qInput.value.trim());
-
-  try {
-    const response = await fetch(`/api/v1/events/nearby?${params.toString()}`);
-    const payload = await response.json();
-
-    if (!response.ok) {
-      const msg = payload?.error?.message || 'Ошибка выполнения запроса';
-      const code = payload?.error?.code || response.status;
-      throw new Error(`[${code}] ${msg}`);
-    }
-
-    renderEvents(payload.data, payload.meta);
-  } catch (err) {
-    errorBox.textContent = `Ошибка: ${err.message}`;
-    errorBox.classList.remove('hidden');
-    eventsList.innerHTML = '';
+radiusInput.addEventListener('input', () => {
+  const num = parseInt(radiusInput.value, 10);
+  if (Number.isFinite(num)) {
+    radiusSlider.value = String(Math.min(MAX_RADIUS, Math.max(1, num)));
+    updateMapGeometry();
   }
-}
+});
 
-function formatDistance(meters) {
-  if (meters === null || meters === undefined) return '—';
-  return `${Math.round(meters).toLocaleString('ru-RU')} м`;
-}
+radiusInput.addEventListener('change', () => {
+  runSearch();
+});
 
-function renderEvents(events, meta) {
-  state.total = meta.total;
-  totalCount.textContent = meta.total;
-  const maxPage = Math.max(1, Math.ceil(meta.total / meta.page_size));
-  pageInfo.textContent = `Стр. ${meta.page} из ${maxPage}`;
-  prevBtn.disabled = meta.page <= 1;
-  nextBtn.disabled = meta.page >= maxPage;
+latInput.addEventListener('change', () => runSearch());
+lonInput.addEventListener('change', () => runSearch());
 
-  eventMarkersLayer.clearLayers();
-  eventsList.innerHTML = '';
+[genreSelect, districtSelect, statusSelect, ageSelect].forEach((el) => {
+  el.addEventListener('change', () => runSearch());
+});
 
-  if (!events.length) {
-    eventsList.innerHTML = '<div class="panel">В заданном радиусе событий не найдено. Попробуйте увеличить радиус N или ослабить фильтры.</div>';
-    return;
-  }
-  const venueMarkers = {};
-
-  events.forEach((ev) => {
-    const genreName = state.genresMap[ev.genre_code] || ev.genre_code;
-    const statusLabel = STATUS_LABELS[ev.status] || ev.status;
-    const startDate = new Date(ev.starts_at).toLocaleString('ru-RU', {
-      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
-    const venueName = ev.venue ? ev.venue.name : 'Площадка не указана';
-    const venueAddr = ev.venue ? ev.venue.formatted_address : '';
-    const artistName = ev.artist ? ev.artist.name : '';
-
-    const card = document.createElement('article');
-    card.className = 'event-card';
-    card.innerHTML = `
-      <div class="event-card__top">
-        <h3 class="event-card__title">${ev.title}</h3>
-        <span class="distance-badge">${formatDistance(ev.distance_m)}</span>
-      </div>
-      <div class="event-card__meta">
-        <span>🎭 ${genreName}</span>
-        <span>🔞 ${ev.age_rating}+</span>
-        <span>📅 ${startDate}</span>
-        ${artistName ? `<span>🎤 ${artistName}</span>` : ''}
-      </div>
-      <div class="event-card__venue">
-        📍 <strong>${venueName}</strong> — ${venueAddr}
-      </div>
-      <div class="event-card__footer">
-        <span>Доступно билетов: <b>${ev.available_tickets}</b> из ${ev.ticket_quota} · ${statusLabel}</span>
-        <span class="price-tag">${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub.toLocaleString('ru-RU')} ₽`}</span>
-      </div>
-    `;
-
-    if (ev.venue && ev.venue.latitude !== null && ev.venue.longitude !== null) {
-      const vKey = ev.venue.id;
-      if (!venueMarkers[vKey]) {
-        venueMarkers[vKey] = {
-          lat: ev.venue.latitude,
-          lon: ev.venue.longitude,
-          venueName,
-          venueAddr,
-          distance: formatDistance(ev.distance_m),
-          items: []
-        };
-      }
-      venueMarkers[vKey].items.push(
-        `• <b>${ev.title}</b> (${startDate}) — ${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub} ₽`}`
-      );
-
-      card.addEventListener('click', () => {
-        map.panTo([ev.venue.latitude, ev.venue.longitude]);
-        if (venueMarkers[vKey].marker) {
-          venueMarkers[vKey].marker.openPopup();
-        }
-      });
-    }
-
-    eventsList.appendChild(card);
-  });
-
-  Object.values(venueMarkers).forEach((vm) => {
-    const marker = L.marker([vm.lat, vm.lon], { icon: venueIcon })
-      .bindPopup(`
-        <b>📍 ${vm.venueName}</b><br>
-        <span style="color:#64748b;font-size:12px;">${vm.venueAddr} · Удалённость: <b>${vm.distance}</b></span>
-        <hr style="border:none;border-top:1px solid #e2e8f0;margin:6px 0;">
-        <div style="font-size:12px;line-height:1.5;">${vm.items.join('<br>')}</div>
-      `);
-    vm.marker = marker;
-    eventMarkersLayer.addLayer(marker);
-  });
-}
-
-// Обработчики формы и кнопок
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  runSearch();
+});
+
+pageSizeSelect.addEventListener('change', () => {
+  state.pageSize = parseInt(pageSizeSelect.value, 10) || 6;
   state.page = 1;
-  fetchNearbyEvents();
+  fetchListPage();
 });
 
 document.getElementById('btn-control-point').addEventListener('click', () => {
@@ -329,9 +482,9 @@ document.getElementById('btn-control-point').addEventListener('click', () => {
   lonInput.value = state.controlPoint.longitude;
   radiusInput.value = state.controlPoint.radius_m;
   radiusSlider.value = state.controlPoint.radius_m;
-  state.page = 1;
-  map.setView([state.controlPoint.latitude, state.controlPoint.longitude], 13);
-  fetchNearbyEvents();
+  updateMapGeometry();
+  map.fitBounds(radiusCircle.getBounds(), { padding: [20, 20] });
+  runSearch();
 });
 
 document.querySelectorAll('.btn-chip[data-lat]').forEach((btn) => {
@@ -340,9 +493,9 @@ document.querySelectorAll('.btn-chip[data-lat]').forEach((btn) => {
     lonInput.value = btn.dataset.lon;
     radiusInput.value = btn.dataset.rad;
     radiusSlider.value = btn.dataset.rad;
-    state.page = 1;
-    map.setView([parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon)], 12);
-    fetchNearbyEvents();
+    updateMapGeometry();
+    map.fitBounds(radiusCircle.getBounds(), { padding: [20, 20] });
+    runSearch();
   });
 });
 
@@ -352,33 +505,29 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   lonInput.value = state.controlPoint.longitude;
   radiusInput.value = state.controlPoint.radius_m;
   radiusSlider.value = state.controlPoint.radius_m;
-  state.page = 1;
-  map.setView([state.controlPoint.latitude, state.controlPoint.longitude], 12);
   pageSizeSelect.value = '6';
   state.pageSize = 6;
-  fetchNearbyEvents();
+  updateMapGeometry();
+  map.fitBounds(radiusCircle.getBounds(), { padding: [20, 20] });
+  runSearch();
 });
 
 prevBtn.addEventListener('click', () => {
   if (state.page > 1) {
     state.page -= 1;
-    fetchNearbyEvents();
+    fetchListPage();
+    resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 });
 
 nextBtn.addEventListener('click', () => {
   state.page += 1;
-  fetchNearbyEvents();
-});
-
-pageSizeSelect.addEventListener('change', () => {
-  state.pageSize = parseInt(pageSizeSelect.value, 10) || 6;
-  state.page = 1;
-  fetchNearbyEvents();
+  fetchListPage();
+  resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 
 // Старт приложения
 (async function bootstrap() {
   await initCatalogs();
-  await fetchNearbyEvents();
+  await runSearch();
 })();
