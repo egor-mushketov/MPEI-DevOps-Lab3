@@ -13,46 +13,46 @@
       <h1>Московская афиша: Геопоиск</h1>
       <span class="badge">Задача 2 · Поиск в радиусе N метров</span>
     </div>
-    <div class="topbar__meta" id="meta-info">
-      Загрузка метаданных API...
+    <div class="topbar__right">
+      <span class="meta-pill" id="meta-info">Подключение к API...</span>
+      <a href="/docs" target="_blank" class="swagger-btn">Документация API (Swagger)</a>
     </div>
   </header>
 
   <main class="layout">
     <section class="sidebar">
       <form id="search-form" class="panel">
-        <h2>1. Исходная точка и радиус (N м)</h2>
-        <p class="hint">Кликните по карте справа или введите координаты вручную</p>
+        <h2>1. Исходная точка и радиус поиска</h2>
+        <p class="hint">Кликните по карте справа или задайте координаты вручную</p>
 
         <div class="presets">
-          <button type="button" class="btn-chip" id="btn-control-point">Контрольная точка (Театральная пл.)</button>
-          <button type="button" class="btn-chip" data-lat="55.832969" data-lon="37.618523" data-rad="3000">ВДНХ (3 км)</button>
-          <button type="button" class="btn-chip" data-lat="55.735439" data-lon="37.606337" data-rad="2500">Парк Горького (2.5 км)</button>
-          <button type="button" class="btn-chip" data-lat="55.752023" data-lon="37.617499" data-rad="15000">Вся Москва (15 км)</button>
+          <button type="button" class="btn-chip" id="btn-control-point">Театральная пл. (3 000 м)</button>
+          <button type="button" class="btn-chip" data-lat="55.832969" data-lon="37.618523" data-rad="3000">ВДНХ (3 000 м)</button>
+          <button type="button" class="btn-chip" data-lat="55.735439" data-lon="37.606337" data-rad="2500">Парк Горького (2 500 м)</button>
+          <button type="button" class="btn-chip" data-lat="55.752023" data-lon="37.617499" data-rad="10000">Вся Москва (10 000 м)</button>
         </div>
 
         <div class="grid-2">
           <label class="field">
-            <span>Широта (latitude)</span>
+            <span>Широта</span>
             <input type="number" id="latitude" step="0.000001" min="-90" max="90" value="55.760236" required>
           </label>
           <label class="field">
-            <span>Долгота (longitude)</span>
+            <span>Долгота</span>
             <input type="number" id="longitude" step="0.000001" min="-180" max="180" value="37.618498" required>
           </label>
         </div>
 
         <div class="field">
           <div class="field__row">
-            <span>Радиус поиска N (метров): <strong id="radius-label">3000 м</strong></span>
-            <span class="sub">1 – 100 000 м</span>
+            <span>Радиус поиска N: <strong id="radius-label">3 000 м</strong></span>
+            <span class="sub">1 – 10 000 м</span>
           </div>
           <div class="radius-controls">
-            <input type="range" id="radius-slider" min="100" max="25000" step="100" value="3000">
-            <input type="number" id="radius_m" min="1" max="100000" step="1" value="3000" required>
-          </div>
+            <input type="range" id="radius-slider" min="1" max="10000" step="1" value="3000">
+			<input type="number" id="radius_m" min="1" max="10000" step="1" value="3000" required>
+		  </div>
         </div>
-
         <h2>2. Дополнительные фильтры</h2>
         <div class="grid-2">
           <label class="field">
@@ -73,10 +73,10 @@
           <label class="field">
             <span>Статус</span>
             <select id="status">
-              <option value="published" selected>published (опубликовано)</option>
-              <option value="draft">draft (черновик)</option>
-              <option value="cancelled">cancelled (отменено)</option>
-              <option value="archived">archived (архив)</option>
+              <option value="published" selected>Опубликовано</option>
+              <option value="draft">Черновик</option>
+              <option value="cancelled">Отменено</option>
+              <option value="archived">В архиве</option>
             </select>
           </label>
           <label class="field">
@@ -108,7 +108,7 @@
         </div>
 
         <label class="field">
-          <span>Поиск по названию или описанию (q)</span>
+          <span>Поиск по названию или описанию</span>
           <input type="text" id="q" maxlength="250" placeholder="Введите текст...">
         </label>
 
@@ -121,10 +121,17 @@
       <section class="results-section">
         <div class="results-header">
           <h2>Найденные события <span id="total-count" class="count-pill">0</span></h2>
-          <div class="pagination">
-            <button type="button" id="prev-page" class="btn-page" disabled>←</button>
-            <span id="page-info">Стр. 1</span>
-            <button type="button" id="next-page" class="btn-page" disabled>→</button>
+          <div class="pagination-controls">
+            <select id="page-size" class="page-size-select" title="Событий на странице">
+              <option value="6" selected>По 6</option>
+              <option value="12">По 12</option>
+              <option value="25">По 25</option>
+            </select>
+            <div class="pagination">
+              <button type="button" id="prev-page" class="btn-page" disabled>←</button>
+              <span id="page-info">Стр. 1 из 1</span>
+              <button type="button" id="next-page" class="btn-page" disabled>→</button>
+            </div>
           </div>
         </div>
         <div id="error-box" class="error-box hidden"></div>

@@ -1,9 +1,24 @@
+const STATUS_LABELS = {
+  published: 'Опубликовано',
+  draft: 'Черновик',
+  cancelled: 'Отменено',
+  archived: 'В архиве'
+};
+
+const DATASET_LABELS = {
+  sample: 'Демо-набор',
+  student_created: 'Пользовательский',
+  imported: 'Импортированный'
+};
+
+const MAX_RADIUS = 10000;
+
 const state = {
   controlPoint: { latitude: 55.760236, longitude: 37.618498, radius_m: 3000 },
   genresMap: {},
   districtsMap: {},
   page: 1,
-  pageSize: 25,
+  pageSize: 6,
   total: 0,
 };
 
@@ -25,6 +40,7 @@ const qInput = document.getElementById('q');
 const eventsList = document.getElementById('events-list');
 const totalCount = document.getElementById('total-count');
 const pageInfo = document.getElementById('page-info');
+const pageSizeSelect = document.getElementById('page-size');
 const prevBtn = document.getElementById('prev-page');
 const nextBtn = document.getElementById('next-page');
 const errorBox = document.getElementById('error-box');
@@ -44,6 +60,12 @@ const originIcon = L.divIcon({
   iconSize: [16, 16],
   iconAnchor: [8, 8]
 });
+const venueIcon = L.divIcon({
+  className: 'custom-venue-icon',
+  html: '<div style="width:14px;height:14px;background:#2563eb;border:2.5px solid #fff;border-radius:50%;box-shadow:0 0 6px rgba(0,0,0,0.4);"></div>',
+  iconSize: [14, 14],
+  iconAnchor: [7, 7]
+});
 
 let originMarker = L.marker([state.controlPoint.latitude, state.controlPoint.longitude], {
   icon: originIcon
@@ -59,11 +81,18 @@ let radiusCircle = L.circle([state.controlPoint.latitude, state.controlPoint.lon
 
 const eventMarkersLayer = L.layerGroup().addTo(map);
 
+function clampRadius(val) {
+  const num = parseInt(val, 10);
+  if (!Number.isFinite(num) || num < 1) return 1;
+  if (num > MAX_RADIUS) return MAX_RADIUS;
+  return num;
+}
+
 function updateMapGeometry() {
   const lat = parseFloat(latInput.value);
   const lon = parseFloat(lonInput.value);
   const rad = parseInt(radiusInput.value, 10);
-  if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(rad) && rad >= 1) {
+  if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(rad) && rad >= 1 && rad <= MAX_RADIUS) {
     originMarker.setLatLng([lat, lon]);
     radiusCircle.setLatLng([lat, lon]);
     radiusCircle.setRadius(rad);
@@ -71,7 +100,6 @@ function updateMapGeometry() {
   }
 }
 
-// Клик по карте меняет точку отсчёта и запускает поиск
 map.on('click', (e) => {
   latInput.value = e.latlng.lat.toFixed(6);
   lonInput.value = e.latlng.lng.toFixed(6);
@@ -80,17 +108,28 @@ map.on('click', (e) => {
   fetchNearbyEvents();
 });
 
-// Синхронизация ползунка и числового поля радиуса
 radiusSlider.addEventListener('input', () => {
   radiusInput.value = radiusSlider.value;
   updateMapGeometry();
 });
 
+radiusSlider.addEventListener('change', () => {
+  state.page = 1;
+  fetchNearbyEvents();
+});
+
 radiusInput.addEventListener('input', () => {
   const val = parseInt(radiusInput.value, 10);
-  if (val >= 100 && val <= 25000) {
-    radiusSlider.value = val;
+  if (Number.isFinite(val)) {
+    radiusSlider.value = String(Math.min(MAX_RADIUS, Math.max(1, val)));
+    updateMapGeometry();
   }
+});
+
+radiusInput.addEventListener('change', () => {
+  const clamped = clampRadius(radiusInput.value);
+  radiusInput.value = String(clamped);
+  radiusSlider.value = String(clamped);
   updateMapGeometry();
 });
 
@@ -111,10 +150,8 @@ async function initCatalogs() {
       if (meta.control_point) {
         state.controlPoint = meta.control_point;
       }
-      metaInfo.innerHTML = `
-        API ${meta.api_version} (v${meta.backend_version}) · Набор: <b>${meta.dataset.dataset_kind}</b>
-        <a href="/docs" target="_blank">Swagger UI</a>
-      `;
+      const datasetLabel = DATASET_LABELS[meta.dataset?.dataset_kind] || 'Демо-набор';
+	  metaInfo.textContent = `База: ${datasetLabel} · API v${meta.backend_version}`;
     }
 
     if (genresRes.ok) {
@@ -123,7 +160,7 @@ async function initCatalogs() {
         state.genresMap[g.code] = g.name;
         const opt = document.createElement('option');
         opt.value = g.code;
-        opt.textContent = `${g.name} (${g.code})`;
+        opt.textContent = g.name;
         genreSelect.appendChild(opt);
       });
     }
@@ -134,7 +171,7 @@ async function initCatalogs() {
         state.districtsMap[d.code] = d.name;
         const opt = document.createElement('option');
         opt.value = d.code;
-        opt.textContent = `${d.name} (${d.code})`;
+        opt.textContent = d.name;
         districtSelect.appendChild(opt);
       });
     }
@@ -146,6 +183,9 @@ async function initCatalogs() {
 // Формирование параметров и вызов GET /api/v1/events/nearby
 async function fetchNearbyEvents() {
   errorBox.classList.add('hidden');
+  const rad = clampRadius(radiusInput.value);
+  radiusInput.value = String(rad);
+  radiusSlider.value = String(rad);
   updateMapGeometry();
 
   const params = new URLSearchParams();
@@ -185,8 +225,7 @@ async function fetchNearbyEvents() {
 
 function formatDistance(meters) {
   if (meters === null || meters === undefined) return '—';
-  if (meters < 1000) return `${Math.round(meters)} м`;
-  return `${(meters / 1000).toFixed(2)} км (${Math.round(meters)} м)`;
+  return `${Math.round(meters).toLocaleString('ru-RU')} м`;
 }
 
 function renderEvents(events, meta) {
@@ -204,9 +243,11 @@ function renderEvents(events, meta) {
     eventsList.innerHTML = '<div class="panel">В заданном радиусе событий не найдено. Попробуйте увеличить радиус N или ослабить фильтры.</div>';
     return;
   }
+  const venueMarkers = {};
 
   events.forEach((ev) => {
     const genreName = state.genresMap[ev.genre_code] || ev.genre_code;
+    const statusLabel = STATUS_LABELS[ev.status] || ev.status;
     const startDate = new Date(ev.starts_at).toLocaleString('ru-RU', {
       day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
     });
@@ -231,30 +272,48 @@ function renderEvents(events, meta) {
         📍 <strong>${venueName}</strong> — ${venueAddr}
       </div>
       <div class="event-card__footer">
-        <span>Билетов доступно: <b>${ev.available_tickets}</b> из ${ev.ticket_quota} (статус: ${ev.status})</span>
-        <span class="price-tag">${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub} ₽`}</span>
+        <span>Доступно билетов: <b>${ev.available_tickets}</b> из ${ev.ticket_quota} · ${statusLabel}</span>
+        <span class="price-tag">${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub.toLocaleString('ru-RU')} ₽`}</span>
       </div>
     `;
 
-    // Добавление маркера площадки на карту
     if (ev.venue && ev.venue.latitude !== null && ev.venue.longitude !== null) {
-      const marker = L.marker([ev.venue.latitude, ev.venue.longitude])
-        .bindPopup(`
-          <b>${ev.title}</b><br>
-          Площадка: ${venueName}<br>
-          Адрес: ${venueAddr}<br>
-          Расстояние: <b>${formatDistance(ev.distance_m)}</b><br>
-          Цена: ${ev.price_rub} ₽
-        `);
-      eventMarkersLayer.addLayer(marker);
+      const vKey = ev.venue.id;
+      if (!venueMarkers[vKey]) {
+        venueMarkers[vKey] = {
+          lat: ev.venue.latitude,
+          lon: ev.venue.longitude,
+          venueName,
+          venueAddr,
+          distance: formatDistance(ev.distance_m),
+          items: []
+        };
+      }
+      venueMarkers[vKey].items.push(
+        `• <b>${ev.title}</b> (${startDate}) — ${ev.price_rub === 0 ? 'Бесплатно' : `${ev.price_rub} ₽`}`
+      );
 
       card.addEventListener('click', () => {
         map.panTo([ev.venue.latitude, ev.venue.longitude]);
-        marker.openPopup();
+        if (venueMarkers[vKey].marker) {
+          venueMarkers[vKey].marker.openPopup();
+        }
       });
     }
 
     eventsList.appendChild(card);
+  });
+
+  Object.values(venueMarkers).forEach((vm) => {
+    const marker = L.marker([vm.lat, vm.lon], { icon: venueIcon })
+      .bindPopup(`
+        <b>📍 ${vm.venueName}</b><br>
+        <span style="color:#64748b;font-size:12px;">${vm.venueAddr} · Удалённость: <b>${vm.distance}</b></span>
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:6px 0;">
+        <div style="font-size:12px;line-height:1.5;">${vm.items.join('<br>')}</div>
+      `);
+    vm.marker = marker;
+    eventMarkersLayer.addLayer(marker);
   });
 }
 
@@ -295,6 +354,8 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   radiusSlider.value = state.controlPoint.radius_m;
   state.page = 1;
   map.setView([state.controlPoint.latitude, state.controlPoint.longitude], 12);
+  pageSizeSelect.value = '6';
+  state.pageSize = 6;
   fetchNearbyEvents();
 });
 
@@ -307,6 +368,12 @@ prevBtn.addEventListener('click', () => {
 
 nextBtn.addEventListener('click', () => {
   state.page += 1;
+  fetchNearbyEvents();
+});
+
+pageSizeSelect.addEventListener('change', () => {
+  state.pageSize = parseInt(pageSizeSelect.value, 10) || 6;
+  state.page = 1;
   fetchNearbyEvents();
 });
 
